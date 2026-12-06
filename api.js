@@ -56,7 +56,7 @@
 
   /** Errores que no deben borrar ni alterar la observación pendiente. */
   function esTransitorio(e) {
-    return ['SIN_CONEXION', 'ERROR_RED', 'TIEMPO_AGOTADO', 'CUOTA_IA_AGOTADA', 'IA_NO_DISPONIBLE', 'OCUPADO', 'IA_NO_AUTORIZADA', 'SESION_EXPIRADA', 'NO_AUTORIZADO'].indexOf(e && e.codigo) >= 0;
+    return ['SIN_CONEXION', 'ERROR_RED', 'TIEMPO_AGOTADO', 'CUOTA_IA_AGOTADA', 'CUOTA_IA_USUARIO', 'CUOTA_IA_EMPRESA', 'IA_NO_DISPONIBLE', 'OCUPADO', 'IA_NO_AUTORIZADA', 'SESION_EXPIRADA', 'NO_AUTORIZADO'].indexOf(e && e.codigo) >= 0;
   }
 
   window.Api = { llamar: llamar, esTransitorio: esTransitorio };

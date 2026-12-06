@@ -3,7 +3,9 @@
  * Nunca almacena respuestas del servidor (datos de observaciones).
  * Al publicar una nueva versión, cambie CACHE para forzar la actualización.
  */
-var CACHE = 'previgest-ia-v1.6.1';
+var VERSION_CACHE = 'previgest-ia-v1.7.0';
+// La caché lleva el alcance para que producción y pruebas (en el mismo dominio) no se borren entre sí.
+var CACHE = VERSION_CACHE + '@' + self.registration.scope;
 var ARCHIVOS = [
   './', 'index.html', 'styles.css', 'config.js', 'manifest.webmanifest',
   'util.js', 'db.js', 'imagen.js', 'api.js', 'informe.js', 'app.js',
@@ -16,7 +18,8 @@ self.addEventListener('install', function (e) {
 
 self.addEventListener('activate', function (e) {
   e.waitUntil(caches.keys().then(function (ks) {
-    return Promise.all(ks.filter(function (k) { return k !== CACHE; }).map(function (k) { return caches.delete(k); }));
+    var propia = function (k) { return k.indexOf('@') < 0 || k.slice(k.indexOf('@') + 1) === self.registration.scope; };
+    return Promise.all(ks.filter(function (k) { return k !== CACHE && propia(k); }).map(function (k) { return caches.delete(k); }));
   }).then(function () { return self.clients.claim(); }));
 });
 

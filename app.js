@@ -4,7 +4,9 @@
 (function () {
   'use strict';
   var $ = U.$, el = U.el;
-  var K_CONFIG = 'pg_config', K_SESION = 'pg_sesion', K_LUGARES = 'pg_lugares';
+  var AMB = (window.PREVIGEST_CONFIG && PREVIGEST_CONFIG.AMBIENTE) || 'produccion';
+  var SUF = AMB === 'produccion' ? '' : '_' + String(AMB).replace(/[^a-z0-9]/gi, '');
+  var K_CONFIG = 'pg_config' + SUF, K_SESION = 'pg_sesion' + SUF, K_LUGARES = 'pg_lugares' + SUF;
 
   var actual = null;      // observación en curso
   var fotoUrl = null;     // URL temporal de la foto en pantalla
@@ -206,7 +208,7 @@
   function config() {
     var c = U.leerJSON(K_CONFIG, {});
     return {
-      apiUrl: c.apiUrl || (window.PREVIGEST_CONFIG && PREVIGEST_CONFIG.API_URL) || '',
+      apiUrl: (window.PREVIGEST_CONFIG && PREVIGEST_CONFIG.API_URL) || '',
       token: c.token || '',
       usuario: c.usuario || '',
       observador: c.observador || '',
@@ -303,6 +305,7 @@
     return {
       id: U.uuid(),
       creado: new Date().toISOString(),
+      usuario: config().usuario,
       estado: 'borrador',
       obs: { empresa: '', centro: '', actividad: '', actividadDetalle: '', contexto: '', fecha: new Date().toISOString(), observador: config().observador },
       foto: null,
@@ -908,7 +911,6 @@
   function cargarFormConfig() {
     var c = config();
     $('cfgObservador').value = c.observador;
-    $('cfgUrl').value = c.apiUrl;
     var s0 = sesion();
     $('cfgCuenta').textContent = s0 && s0.usuario
       ? 'Sesión iniciada como ' + s0.usuario.nombre + ' (usuario: ' + s0.usuario.usuario + ', ' + nombreRol(s0.usuario.rol) + ').'
@@ -959,7 +961,7 @@
   function alGuardarConfig() {
     var c = U.leerJSON(K_CONFIG, {});
     c.observador = $('cfgObservador').value.trim();
-    c.apiUrl = $('cfgUrl').value.trim();
+    delete c.apiUrl;
     c.destinatario = $('cfgCorreo').value.trim();
     c.autoEnvio = $('cfgAutoEnvio').checked;
     if (c.destinatario && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(c.destinatario)) { toast('El correo destinatario no es válido.', true); return; }
@@ -1025,11 +1027,7 @@
 
   function prepararLogin() {
     var c = config();
-    var preset = !!(window.PREVIGEST_CONFIG && PREVIGEST_CONFIG.API_URL);
-    $('loginAvanzado').hidden = preset && !U.leerJSON(K_CONFIG, {}).apiUrl;
-    $('loginUrl').value = c.apiUrl;
     if (!$('loginUsuario').value && c.usuario) $('loginUsuario').value = c.usuario;
-    if (!preset && !c.apiUrl) $('loginAvanzado').open = true;
   }
 
   function mostrarLogin(mensaje) {
@@ -1050,11 +1048,8 @@
     var usuario = $('loginUsuario').value.trim();
     var contrasena = $('loginContrasena').value;
     if (!usuario || !contrasena) { toast('Ingrese su usuario y contraseña.', true); return; }
-    var url = $('loginUrl').value.trim();
     var c = U.leerJSON(K_CONFIG, {});
-    if (url && url !== (window.PREVIGEST_CONFIG && PREVIGEST_CONFIG.API_URL)) c.apiUrl = url;
-    else delete c.apiUrl;
-    U.guardarJSON(K_CONFIG, c);
+    if (c.apiUrl) { delete c.apiUrl; U.guardarJSON(K_CONFIG, c); }
     if (!navigator.onLine) { toast('Se necesita conexión a Internet para iniciar sesión.', true); return; }
     conBloqueo('Ingresando…', function () {
       return Api.llamar('login', { usuario: usuario, contrasena: contrasena }, { timeout: 30000 }).then(function (r) {
@@ -1066,7 +1061,9 @@
         if (!c2.observador || cambioUsuario) c2.observador = r.usuario.nombre;
         U.guardarJSON(K_CONFIG, c2);
         $('loginContrasena').value = '';
-        if (actual && actual.estado === 'borrador') { actual.obs.observador = c2.observador; renderMeta(); }
+        if (cambioUsuario) cargarFormulario(nuevaObservacion());
+        else if (actual && actual.estado === 'borrador') { actual.obs.observador = c2.observador; renderMeta(); }
+        actualizarAviso();
         return cargarSesion(true).then(function () {
           if (r.debeCambiar) {
             irA('config');
@@ -1084,12 +1081,25 @@
   }
 
   function alCerrarSesion() {
-    if (!confirm('¿Cerrar sesión en este dispositivo? Las observaciones pendientes se conservan.')) return;
-    var c = U.leerJSON(K_CONFIG, {});
-    delete c.token;
-    U.guardarJSON(K_CONFIG, c);
-    try { localStorage.removeItem(K_SESION); } catch (e) {}
-    mostrarLogin();
+    if (!confirm('¿Cerrar sesión en este dispositivo?')) return;
+    var usuario = config().usuario;
+    DB.todas().then(function (lista) {
+      var n = lista.filter(function (o) { return o.estado !== 'guardado'; }).length;
+      if (n && confirm('Tiene ' + n + ' observación(es) sin enviar en este dispositivo.\n\n' +
+          'Aceptar: eliminarlas ahora (recomendado si el teléfono es compartido).\n' +
+          'Cancelar: conservarlas; solo se mostrarán cuando usted vuelva a ingresar.')) {
+        return DB.eliminarDeUsuario(usuario);
+      }
+    }).catch(function () {}).then(function () {
+      var c = U.leerJSON(K_CONFIG, {});
+      delete c.token;
+      U.guardarJSON(K_CONFIG, c);
+      try { localStorage.removeItem(K_SESION); } catch (e) {}
+      actual = null;
+      cargarFormulario(nuevaObservacion());
+      actualizarAviso();
+      mostrarLogin();
+    });
   }
 
   function alCambiarContrasena() {
@@ -1142,6 +1152,7 @@
       cont.appendChild(el('div', { class: 'empresa-fila' + (e.activa ? '' : ' usuario-inactivo') }, [
         el('span', { class: 'empresa-nombre', text: e.empresa + (e.activa ? '' : ' (desactivada)') }),
         el('span', { class: 'empresa-correos', text: 'Informe semanal a: ' + (e.correos ? 'usted y ' + e.correos : 'solo usted') }),
+        el('span', { class: 'empresa-correos', text: e.tieneLogo ? 'Logo propio en sus informes · Previgest firma al pie' : 'Sin logo propio: informes con formato Previgest' }),
         el('div', { class: 'empresa-acciones' }, [
           el('button', {
             class: 'btn btn-borde', type: 'button', text: 'Modificar',
@@ -1165,10 +1176,79 @@
             class: 'btn btn-borde', type: 'button', text: 'Ver informe semanal',
             onclick: function () { verSemanal(e.empresa); }
           })
+        ]),
+        el('div', { class: 'empresa-acciones' }, [
+          el('button', {
+            class: 'btn btn-borde', type: 'button', text: e.tieneLogo ? 'Cambiar logo' : 'Subir logo',
+            onclick: function () { subirLogoEmpresa(e.empresa); }
+          }),
+          e.tieneLogo ? el('button', {
+            class: 'btn btn-borde btn-eliminar', type: 'button', text: 'Quitar logo',
+            onclick: function () { quitarLogoEmpresa(e.empresa); }
+          }) : null
         ])
       ]));
     });
     if (!empresasAdmin.length) cont.appendChild(el('p', { class: 'tenue', text: 'Aún no hay empresas. Agregue la primera.' }));
+  }
+
+  /* ---------- Logo de la empresa cliente (v1.6.3) ---------- */
+
+  /** Reduce el logo a un tamaño apto para el encabezado del PDF (máx. 600 × 200 px) y lo devuelve en base64. */
+  function prepararLogo(archivo) {
+    return new Promise(function (ok, mal) {
+      if (!/^image\/(png|jpeg)$/.test(archivo.type)) { mal(new Error('El logo debe ser una imagen PNG o JPG.')); return; }
+      if (archivo.size > 10 * 1024 * 1024) { mal(new Error('La imagen es demasiado grande.')); return; }
+      var url = URL.createObjectURL(archivo);
+      var img = new Image();
+      img.onload = function () {
+        URL.revokeObjectURL(url);
+        var k = Math.min(1, 600 / img.naturalWidth, 200 / img.naturalHeight);
+        var c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(img.naturalWidth * k));
+        c.height = Math.max(1, Math.round(img.naturalHeight * k));
+        var g = c.getContext('2d');
+        g.drawImage(img, 0, 0, c.width, c.height);
+        var png = c.toDataURL('image/png');
+        if (png.length < 380000) { ok(png.split(',')[1]); return; }
+        // PNG muy pesado: JPG sobre fondo blanco.
+        var c2 = document.createElement('canvas');
+        c2.width = c.width; c2.height = c.height;
+        var g2 = c2.getContext('2d');
+        g2.fillStyle = '#ffffff'; g2.fillRect(0, 0, c2.width, c2.height);
+        g2.drawImage(c, 0, 0);
+        ok(c2.toDataURL('image/jpeg', 0.9).split(',')[1]);
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); mal(new Error('No se pudo leer la imagen.')); };
+      img.src = url;
+    });
+  }
+
+  function subirLogoEmpresa(nombre) {
+    var input = el('input', { type: 'file', accept: 'image/png,image/jpeg' });
+    input.addEventListener('change', function () {
+      var f = input.files && input.files[0];
+      if (!f) return;
+      conBloqueo('Subiendo logo…', function () {
+        return prepararLogo(f).then(function (b64) {
+          return Api.llamar('empresaLogo', { empresa: nombre, logo: b64 }, { timeout: 60000 });
+        }).then(function () {
+          toast('Logo de «' + nombre + '» guardado. Sus próximos informes lo llevarán en el encabezado.');
+          return refrescarTrasEmpresa();
+        });
+      });
+    });
+    input.click();
+  }
+
+  function quitarLogoEmpresa(nombre) {
+    if (!confirm('¿Quitar el logo de «' + nombre + '»? Sus informes volverán al formato Previgest. Los PDF ya generados no cambian.')) return;
+    conBloqueo('Quitando logo…', function () {
+      return Api.llamar('empresaLogo', { empresa: nombre, quitar: true }).then(function () {
+        toast('Logo quitado.');
+        return refrescarTrasEmpresa();
+      });
+    });
   }
 
   function guardarEmpresa(nombre, activa) {
@@ -1339,14 +1419,13 @@
         if (r.token) { var c = U.leerJSON(K_CONFIG, {}); c.token = r.token; U.guardarJSON(K_CONFIG, c); }
         $('formUsuario').hidden = true;
         if (r.correoEnviado) {
-          toast('Usuario guardado. Se enviaron el usuario y la contraseña por correo a ' + (d.correo || d.usuario) + '.');
+          toast('Usuario guardado. Se enviaron el usuario y una contraseña temporal a ' + (d.correo || d.usuario) + '. Deberá cambiarla al ingresar.');
           return cargarUsuarios();
         }
         if (r.avisoCorreo) toast(r.avisoCorreo, true);
-        else toast(conClave
-          ? 'Usuario guardado. Entregue a ' + d.nombre + ' el usuario «' + d.usuario + '» y la contraseña «' + d.contrasena + '».'
-          : 'Usuario actualizado.');
-        if (conClave) alert('Datos de acceso para ' + d.nombre + ':\n\nUsuario: ' + d.usuario + '\nContraseña: ' + d.contrasena + '\n\nCópielos ahora: la contraseña no se podrá volver a ver.');
+        else toast(conClave ? 'Usuario guardado. Entregue la contraseña temporal en persona.' : 'Usuario actualizado.');
+        if (conClave) alert('Contraseña TEMPORAL para ' + d.nombre + ' (usuario: ' + d.usuario + '):\n\n' + d.contrasena +
+          '\n\nEntréguela en persona, no por correo ni chat. Deberá cambiarla en su primer ingreso. Esta ventana no se volverá a mostrar.');
         return cargarUsuarios();
       });
     });
@@ -1409,13 +1488,48 @@
     bindDictado();
   }
 
+  /* ---------- Reporte de errores de la app al servidor (v1.7.0) ---------- */
+  // Solo con sesión iniciada, máximo 5 por apertura. Envía el mensaje técnico y el archivo, nunca datos del formulario.
+  var erroresReportados = 0;
+  function reportarError(mensaje, donde) {
+    try {
+      if (erroresReportados >= 5 || !navigator.onLine || !config().token) return;
+      erroresReportados++;
+      Api.llamar('errorCliente', {
+        mensaje: String(mensaje || '').slice(0, 300),
+        donde: String(donde || '').slice(0, 40),
+        version: (window.PREVIGEST_CONFIG && PREVIGEST_CONFIG.VERSION) || ''
+      }, { timeout: 15000 }).catch(function () {});
+    } catch (x) {}
+  }
+  function escucharErrores() {
+    window.addEventListener('error', function (ev) {
+      var archivo = String(ev.filename || '').split('/').pop();
+      reportarError(ev.message, archivo + ':' + (ev.lineno || 0));
+    });
+    window.addEventListener('unhandledrejection', function (ev) {
+      var r = ev.reason;
+      if (r && r.codigo) return; // errores del servidor ya registrados allá
+      reportarError(r && r.message ? r.message : String(r), 'promesa');
+    });
+  }
+
   function iniciar() {
-    $('versionApp').textContent = 'Previgest IA v' + ((window.PREVIGEST_CONFIG && PREVIGEST_CONFIG.VERSION) || '1.6.1') + ' · Uso interno';
+    escucharErrores();
+    if (SUF) {
+      document.body.classList.add('ambiente-pruebas');
+      document.body.insertBefore(el('div', { class: 'aviso-pruebas', text: 'AMBIENTE DE PRUEBAS · los datos no son reales' }), document.body.firstChild);
+    }
+    $('versionApp').textContent = 'Previgest IA v' + ((window.PREVIGEST_CONFIG && PREVIGEST_CONFIG.VERSION) || '1.7.0') + ' · Uso interno';
     bind();
     cargarFormulario(nuevaObservacion());
     llenarEmpresas();
     actualizarRed();
     var c = config();
+    var cfgGuardada = U.leerJSON(K_CONFIG, {});
+    if (cfgGuardada.apiUrl) { delete cfgGuardada.apiUrl; U.guardarJSON(K_CONFIG, cfgGuardada); }
+    // Registros anteriores a v1.6.2 (sin dueño) pasan al último usuario que usó este equipo.
+    if (c.usuario) DB.asignarSinDueno(c.usuario).then(actualizarAviso).catch(function () {});
     // La vista Inicio y las pestañas parten ocultas en el HTML para que no "parpadeen" antes del inicio de sesión.
     if (!c.token) {
       mostrarLogin();
